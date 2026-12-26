@@ -24,7 +24,8 @@ class FpuExceptionRegressions(unittest.TestCase):
             "static void fp_unimp_instruction_exception_pending(",
             "void fpuop_trapcc (", "void fpuop_bcc(",
             "static uae_u32 fpsr_get_vector(",
-            "static void fsave_set_exponent_bit15(", "static void fsave_derive_68040_fields(",
+            "static void fsave_set_exponent_bit15(", "static uae_u32 fsave_nmcexc_to_state(",
+            "static void fsave_derive_68040_fields(",
             "static void fpu_restore_68040_frame(", "void fpuop_restore (",
         ))
         driver = r"""
@@ -60,6 +61,7 @@ struct {
 #define NMEXC_UNSUPP 0x0210
 #define NMEXC_OVFL 0x0040
 #define NMEXC_UNFL 0x0020
+#define STATE_NMCEXC_VALID 0x1000
 static void reset_fsave_data() { fsave_data = {}; }
 static bool support_exceptions = true, fpu_mmu_fixup;
 static int warned, vector, condition;
@@ -250,9 +252,25 @@ int main()
         fsave_data.stag = t.stag;
         fsave_data.et[0] = 0x3fff0000;
         fsave_data.fpt[0] = 0x40000000;
-        fsave_derive_68040_fields();
+        // a state file without NMCEXC, with the pending exception and the state set
+        fsave_derive_68040_fields(0x00330021);
         assert(fsave_data.u == t.u && fsave_data.nmexc == t.nmexc);
         assert(fsave_data.ete15 == 1 && fsave_data.fpte15 == 0);
+    }
+
+    // A state file keeps NMCEXC, also when a handler has cleared it.
+    for (uae_u32 nmexc : {0, NMEXC_UNFL, NMEXC_OVFL, NMEXC_UNSUPP}) {
+        regs = {};
+        regs.fpu_exp_state = 2;
+        regs.fpsr = FPSR_UNFL;
+        fsave_data = {};
+        fsave_data.e3 = 1;
+        fsave_data.nmexc = nmexc;
+        const uae_u32 state = fsave_nmcexc_to_state();
+        assert(!(state & 0x00ff0fff));  // used by other fields
+        fsave_data.nmexc = 0xffff;
+        fsave_derive_68040_fields(state);
+        assert(fsave_data.nmexc == nmexc);
     }
     currprefs.fpu_model = 68060;
     regs = {};

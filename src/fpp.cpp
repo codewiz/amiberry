@@ -418,15 +418,29 @@ static void fsave_set_exponent_bit15(void)
 	fsave_data.ete15 = (fsave_data.et[0] & 0x40000000) == 0;
 }
 
-// Derive the 68040 frame fields that the state file does not store.
-static void fsave_derive_68040_fields(void)
+// The FPU status longword of a state file has the NMCEXC byte in bits 24-31 if
+// this bit is set. Emulators that do not know them ignore these bits.
+#define STATE_NMCEXC_VALID 0x1000
+
+static uae_u32 fsave_nmcexc_to_state(void)
+{
+	return ((fsave_data.nmexc & 0xff) << 24) | STATE_NMCEXC_VALID;
+}
+
+// Set the 68040 frame fields that the state file does not store as such.
+static void fsave_derive_68040_fields(uae_u32 state)
 {
 	fsave_set_exponent_bit15();
 	// Of the unimplemented instruction frames, only those of packed operands
 	// have E1 set; they have STAG = 7.
 	fsave_data.u = regs.fpu_exp_state == 1 && (!fsave_data.e1 || fsave_data.stag == 7);
 	fsave_data.nmexc = 0;
-	if (!fsave_data.e3 && regs.fpu_exp_state == 2) {
+	if (state & STATE_NMCEXC_VALID) {
+		fsave_data.nmexc = state >> 24;
+		if (fsave_data.nmexc & (NMEXC_UNSUPP & 0xff)) {
+			fsave_data.nmexc |= NMEXC_UNSUPP;
+		}
+	} else if (!fsave_data.e3 && regs.fpu_exp_state == 2) {
 		fsave_data.nmexc = NMEXC_UNSUPP;
 	} else if (fsave_data.e3 || (fsave_data.e1 && !fsave_data.u)) {
 		if (regs.fpsr & FPSR_OVFL) {
@@ -5098,7 +5112,7 @@ uae_u8 *restore_fpu (uae_u8 *src)
 			fsave_data.grs = restore_u32();
 			fsave_data.wbte15 = restore_u32();
 			fsave_data.wbtm66 = restore_u32();
-			fsave_derive_68040_fields();
+			fsave_derive_68040_fields(v);
 		}
 	}
 	write_log(_T("FPU: %d\n"), currprefs.fpu_model);
@@ -5153,6 +5167,9 @@ uae_u8 *save_fpu(size_t *len, uae_u8 *dstptr)
 	v |= regs.fpu_exp_state << 4;
 	v |= regs.fp_unimp_pend << 8;
 	v |= regs.fp_exp_pend << 16;
+	if (currprefs.fpu_model == 68040) {
+		v |= fsave_nmcexc_to_state();
+	}
 	save_u32(v);
 	save_u16(regs.fp_opword);
 	save_u32(regs.fp_ea);
