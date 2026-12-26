@@ -376,8 +376,10 @@ static struct {
 
 // 68040 NMNEXC and NMCEXC bits of an unimplemented data type
 #define NMEXC_UNSUPP 0x0210
-// 68040 NMCEXC bit of an overflow in the normalization unit (E3)
-#define NMEXC_E3_OVFL 0x0040
+// 68040 NMCEXC bits of an overflow and an underflow. FRESTORE makes these
+// exceptions pending even if FPCR disables them.
+#define NMEXC_OVFL 0x0040
+#define NMEXC_UNFL 0x0020
 
 static void reset_fsave_data(void)
 {
@@ -424,12 +426,14 @@ static void fsave_derive_68040_fields(void)
 	// have E1 set; they have STAG = 7.
 	fsave_data.u = regs.fpu_exp_state == 1 && (!fsave_data.e1 || fsave_data.stag == 7);
 	fsave_data.nmexc = 0;
-	if (fsave_data.e3) {
-		if (regs.fpsr & FPSR_OVFL) {
-			fsave_data.nmexc = NMEXC_E3_OVFL;
-		}
-	} else if (regs.fpu_exp_state == 2) {
+	if (!fsave_data.e3 && regs.fpu_exp_state == 2) {
 		fsave_data.nmexc = NMEXC_UNSUPP;
+	} else if (fsave_data.e3 || (fsave_data.e1 && !fsave_data.u)) {
+		if (regs.fpsr & FPSR_OVFL) {
+			fsave_data.nmexc = NMEXC_OVFL;
+		} else if (regs.fpsr & FPSR_UNFL) {
+			fsave_data.nmexc = NMEXC_UNFL;
+		}
 	}
 	fsave_data.fpsr_shadow = 0;
 }
@@ -663,9 +667,6 @@ static bool fpsr_check_arithmetic_exception_slow(uae_u32 mask, fpdata *src, uae_
 						fsave_data.grs = fpp_get_internal_grs();
 						fpp_from_exten_fmovem(&eo, &fsave_data.wbt[0], &fsave_data.wbt[1], &fsave_data.wbt[2]);
 						fsave_data.wbte15 = (regs.fp_exp_pend == 51) ? 1 : 0; // UNFL
-						if (regs.fp_exp_pend == 53) { // OVFL
-							fsave_data.nmexc = NMEXC_E3_OVFL;
-						}
 						// src and dst is stored (undocumented)
 						fpp_from_exten_fmovem(src, &fsave_data.et[0], &fsave_data.et[1], &fsave_data.et[2]);
 						fsave_data.stag = get_ftag(src, (opclass == 0) ? -1 : size);
@@ -689,6 +690,11 @@ static bool fpsr_check_arithmetic_exception_slow(uae_u32 mask, fpdata *src, uae_
 						fsave_data.dtag = get_ftag(&regs.fp[reg], -1);
 					}
 				}
+			}
+			if (regs.fp_exp_pend == 53) { // OVFL
+				fsave_data.nmexc = NMEXC_OVFL;
+			} else if (regs.fp_exp_pend == 51) { // UNFL
+				fsave_data.nmexc = NMEXC_UNFL;
 			}
 			fsave_set_exponent_bit15();
 			if (fsave_data.e1 && opclass != 3) {
@@ -3402,7 +3408,13 @@ static void fpu_restore_68040_frame(const uae_u32 *frame, bool busy)
 	}
 	uae_u32 exception = status & regs.fpcr & 0xff00;
 	if (currprefs.fpu_no_unimplemented) {
-		exception |= status & (FPSR_OVFL | FPSR_UNFL); // nonmaskable
+		// Nonmaskable, unless a handler has cleared NMCEXC, as the FPSP does
+		if (fsave_data.nmexc & NMEXC_OVFL) {
+			exception |= FPSR_OVFL;
+		}
+		if (fsave_data.nmexc & NMEXC_UNFL) {
+			exception |= FPSR_UNFL;
+		}
 	}
 	regs.fp_exp_pend = fpsr_get_vector(exception);
 	if (!regs.fp_exp_pend && busy && (fsave_data.nmexc & NMEXC_UNSUPP)) {

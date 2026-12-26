@@ -58,7 +58,8 @@ struct {
 #define FPSR_OVFL 0x00001000
 #define FPSR_UNFL 0x00000800
 #define NMEXC_UNSUPP 0x0210
-#define NMEXC_E3_OVFL 0x0040
+#define NMEXC_OVFL 0x0040
+#define NMEXC_UNFL 0x0020
 static void reset_fsave_data() { fsave_data = {}; }
 static bool support_exceptions = true, fpu_mmu_fixup;
 static int warned, vector, condition;
@@ -166,6 +167,7 @@ int main()
 
     // FRESTORE of a 68040 frame: E1 and E3 make the exception pending again.
     enum { E1 = 0x04000000, E3 = 0x02000000, U = 0x00200000, UNSUPP = 0x02100000 };
+    enum { OVFL = NMEXC_OVFL << 16, UNFL = NMEXC_UNFL << 16 };
     struct Frame040 {
         uae_u32 header, fpsr, fpcr, shadow, nmexc, e;
         bool no_unimplemented;
@@ -179,8 +181,14 @@ int main()
              // the shadow FPSR is ignored without E3
              Frame040{0x40600000, 0, 0x1000, 0x1000, 0, E1, true, 2, 0, 0},
              // disabled overflow: nonmaskable only with fpu_no_unimplemented
-             Frame040{0x40600000, 0x1000, 0, 0, 0, E3, true, 2, 53, 0},
-             Frame040{0x40600000, 0x1000, 0, 0, 0, E3, false, 2, 0, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, OVFL, E3, true, 2, 53, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, OVFL, E3, false, 2, 0, 0},
+             // the same after the handler cleared NMCEXC
+             Frame040{0x40600000, 0x1000, 0, 0, 0, E3, true, 2, 0, 0},
+             // disabled underflow and enabled inexact: NMCEXC selects the vector
+             Frame040{0x40600000, 0x0a00, 0x0200, 0, UNFL, E3, true, 2, 51, 0},
+             Frame040{0x40600000, 0x0a00, 0x0200, 0, 0, E3, true, 2, 49, 0},
+             Frame040{0x40600000, 0x0a00, 0x0200, 0, 0, E1, true, 2, 49, 0},
              // the handler cleared E1 and E3
              Frame040{0x40600000, 0x1000, 0x1000, 0x1000, 0, 0, true, 0, 0, 0},
              // unimplemented data type
@@ -230,8 +238,9 @@ int main()
              Derived040{1, 1, 0, 7, 0, 1, 0},               // the same, packed operand
              Derived040{1, 1, 0, 0, 0x2000, 0, 0},          // E1 operand error
              Derived040{2, 1, 0, 5, 0, 0, NMEXC_UNSUPP},    // unimplemented data type
-             Derived040{2, 0, 1, 0, 0x1000, 0, NMEXC_E3_OVFL},
-             Derived040{2, 0, 1, 0, 0x0800, 0, 0}}) {       // E3 underflow
+             Derived040{2, 0, 1, 0, 0x1000, 0, NMEXC_OVFL},
+             Derived040{2, 0, 1, 0, 0x0800, 0, NMEXC_UNFL},
+             Derived040{1, 1, 0, 0, 0x0800, 0, NMEXC_UNFL}}) {
         regs = {};
         regs.fpu_exp_state = t.state;
         regs.fpsr = t.fpsr;
